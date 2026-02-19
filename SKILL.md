@@ -1,0 +1,105 @@
+---
+name: figma
+description: >
+  Fetch and analyze Figma design data for accurate design-to-code translation.
+  Use when a user provides a Figma URL (figma.com/file/*, figma.com/design/*)
+  or asks to implement a UI from Figma. Triggers: Figma link in message,
+  "implement this design", "code this from Figma", "convert Figma to code".
+executor:
+  type: script
+  command: python
+  args: ["~/.claude/skills/figma/cli.py"]
+---
+
+# Figma Skill
+
+Fetch structured design data from Figma files and frames via REST API, then use it to generate accurate code.
+
+## Setup
+
+1. Copy `config.json.example` to `config.json`:
+   ```json
+   { "api_key": "figd_YOUR_TOKEN" }
+   ```
+   Get your token at: https://www.figma.com/developers/api#access-tokens
+
+2. Or set env var: `FIGMA_API_KEY=figd_...`
+
+## Tools
+
+| Tool | Description |
+|------|-------------|
+| `figma_fetch` | Fetch design data from URL (node or full file) |
+| `figma_get_components` | List published components in a file |
+| `figma_get_images` | Get rendered image URLs for nodes |
+| `figma_get_file_info` | Get file metadata (name, last modified, thumbnail) |
+
+## Usage
+
+```bash
+cd ~/.claude/skills/figma
+
+# List tools
+python cli.py --list
+
+# Describe a tool
+python cli.py --describe figma_fetch
+
+# Fetch a specific frame (URL with node-id)
+python cli.py --call '{"tool": "figma_fetch", "arguments": {"url": "https://www.figma.com/design/FILE_KEY/Name?node-id=1-23"}}'
+
+# Fetch full file structure (all pages, depth=3)
+python cli.py --call '{"tool": "figma_fetch", "arguments": {"url": "https://www.figma.com/design/FILE_KEY/Name"}}'
+
+# Fetch with file-level styles (color/text style tokens)
+python cli.py --call '{"tool": "figma_fetch", "arguments": {"url": "...", "include_styles": true}}'
+
+# Get components list
+python cli.py --call '{"tool": "figma_get_components", "arguments": {"url": "https://www.figma.com/design/FILE_KEY/Name"}}'
+
+# Get rendered PNG URLs
+python cli.py --call '{"tool": "figma_get_images", "arguments": {"url": "https://...?node-id=1-23", "format": "svg", "scale": 2}}'
+
+# Get file metadata
+python cli.py --call '{"tool": "figma_get_file_info", "arguments": {"url": "https://www.figma.com/design/FILE_KEY/Name"}}'
+```
+
+## Workflow
+
+1. Extract Figma URL from user message
+2. Run `figma_fetch` to get design data
+3. Analyze the JSON output: layout modes, spacing, colors, typography
+4. Generate code matching the design structure
+
+## Output Schema
+
+`figma_fetch` returns simplified JSON:
+
+- `layout.mode` — `VERTICAL`/`HORIZONTAL` → `flex-direction`
+- `layout.mainAlign` / `crossAlign` → `justify-content` / `align-items`
+- `layout.gap` — gap in px
+- `layout.paddingTop/Right/Bottom/Left` — padding values
+- `fills[].color` — `rgba(r,g,b,a)` string
+- `borderRadius` — border-radius in px
+- `textStyle.font/size/weight/lineHeight` — typography
+- `size.w/h` — width/height in px
+- `effects[].type` — `DROP_SHADOW`/`INNER_SHADOW`/`LAYER_BLUR`
+- `children[]` — nested elements (max depth 10)
+
+## CSS/Tailwind Mapping
+
+| Figma value | Tailwind class |
+|-------------|----------------|
+| `VERTICAL` + gap:16 | `flex flex-col gap-4` |
+| `HORIZONTAL` + CENTER/CENTER | `flex items-center justify-center` |
+| paddingTop:24, paddingLeft:16 | `pt-6 px-4` |
+| borderRadius:8 | `rounded-lg` |
+| fills: rgba(59,130,246,1) | `bg-blue-500` |
+| fontSize:14, fontWeight:500 | `text-sm font-medium` |
+
+## Tips
+
+- URL with `node-id` → fetches that specific frame/component only
+- URL without `node-id` → fetches full file structure at depth=3
+- For large files, ask user to provide a link to a specific frame
+- Text content is truncated to 200 chars per node
