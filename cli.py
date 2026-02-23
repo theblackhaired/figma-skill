@@ -7,6 +7,7 @@ Usage:
   python cli.py --call '{"tool": "figma_fetch", "arguments": {"url": "https://figma.com/..."}}'
 """
 
+import io
 import json
 import os
 import re
@@ -55,6 +56,10 @@ TOOL_CATALOG = {
                 "include_styles": {
                     "type": "boolean",
                     "description": "Also fetch file-level style definitions (colors, text styles). Default: false",
+                },
+                "cache_dir": {
+                    "type": "string",
+                    "description": "Directory to save fetched JSON + tree file. Files: {fileKey}_{nodeId}_raw.json and _tree.txt",
                 },
             },
             "required": ["url"],
@@ -108,6 +113,39 @@ TOOL_CATALOG = {
                 "url": {"type": "string", "description": "Figma file URL"},
             },
             "required": ["url"],
+        },
+    },
+    "figma_read_local": {
+        "description": "Read cached Figma JSON from a local file. Returns the same structure as figma_fetch.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Absolute path to a cached Figma JSON file",
+                },
+            },
+            "required": ["file_path"],
+        },
+    },
+    "figma_tree": {
+        "description": (
+            "Generate a human-readable tree view from cached Figma JSON. "
+            "Shows element hierarchy with types, sizes, and text content."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Absolute path to a cached Figma JSON file",
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "description": "Maximum tree depth to display. Default: 15",
+                },
+            },
+            "required": ["file_path"],
         },
     },
 }
@@ -227,6 +265,44 @@ def _simplify_node(node: dict, depth: int = 0) -> dict:
     return result
 
 
+def _generate_tree(node: dict, indent: int = 0, max_depth: int = 15) -> str:
+    """Generate a human-readable tree from a simplified Figma node."""
+    if indent > max_depth:
+        return ""
+
+    lines = []
+    prefix = "  " * indent + ("├─ " if indent > 0 else "")
+
+    name = node.get("name", "?")
+    ntype = node.get("type", "?")
+
+    # Size — handle both simplified {w, h} and raw absoluteBoundingBox
+    size_str = ""
+    size = node.get("size")
+    if size:
+        size_str = f" {size['w']:.0f}x{size['h']:.0f}"
+    else:
+        bbox = node.get("absoluteBoundingBox")
+        if bbox:
+            size_str = f" {bbox['width']:.0f}x{bbox['height']:.0f}"
+
+    # Text content — handle both simplified 'text' and raw 'characters'
+    text = node.get("text") or node.get("characters") or ""
+    text_str = ""
+    if text:
+        truncated = text[:80].replace("\n", "\\n")
+        text_str = f' = "{truncated}"'
+
+    lines.append(f"{prefix}{name} ({ntype}){size_str}{text_str}")
+
+    for child in node.get("children", []):
+        child_tree = _generate_tree(child, indent + 1, max_depth)
+        if child_tree:
+            lines.append(child_tree)
+
+    return "\n".join(lines)
+
+
 # --- Tool implementations ---
 
 
@@ -267,6 +343,33 @@ def _tool_figma_fetch(args: dict) -> dict:
                 "description": s.get("description", ""),
             }
         output["styles"] = styles
+
+    # Save cache if cache_dir is provided
+    cache_dir = args.get("cache_dir")
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+
+        # Build filename: {fileKey}_{nodeId}_raw.json or {fileKey}_full_raw.json
+        if node_id:
+            safe_node_id = node_id.replace(":", "-")
+            base_name = f"{file_key}_{safe_node_id}"
+        else:
+            base_name = f"{file_key}_full"
+
+        json_path = os.path.join(cache_dir, f"{base_name}_raw.json")
+        tree_path = os.path.join(cache_dir, f"{base_name}_tree.txt")
+
+        # Save JSON
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(output, f, indent=2, ensure_ascii=False)
+
+        # Generate and save tree
+        root = output.get("node") or output
+        tree_text = _generate_tree(root, max_depth=15)
+        with open(tree_path, "w", encoding="utf-8") as f:
+            f.write(tree_text)
+
+        output["cached"] = {"json": json_path, "tree": tree_path}
 
     return output
 
@@ -337,6 +440,27 @@ def _tool_figma_get_file_info(args: dict) -> dict:
     }
 
 
+def _tool_figma_read_local(args: dict) -> dict:
+    file_path = args["file_path"]
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"File not found: {file_path}")
+    with open(file_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _tool_figma_tree(args: dict) -> dict:
+    file_path = args["file_path"]
+    max_depth = args.get("max_depth", 15)
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"File not found: {file_path}")
+    with open(file_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    # Find the root node
+    root = data.get("node") or data
+    tree_text = _generate_tree(root, max_depth=max_depth)
+    return {"tree": tree_text, "file": file_path}
+
+
 # --- CLI dispatch ---
 
 _TOOLS = {
@@ -344,10 +468,17 @@ _TOOLS = {
     "figma_get_components": _tool_figma_get_components,
     "figma_get_images": _tool_figma_get_images,
     "figma_get_file_info": _tool_figma_get_file_info,
+    "figma_read_local": _tool_figma_read_local,
+    "figma_tree": _tool_figma_tree,
 }
 
 
 def main():
+    # Fix Windows stdout encoding for Cyrillic and Unicode support
+    if sys.platform == "win32":
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+
     args = sys.argv[1:]
 
     if not args or args[0] == "--list":
