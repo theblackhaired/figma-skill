@@ -1,10 +1,10 @@
 ---
 name: figma
 description: >
-  Fetch and analyze Figma design data for accurate design-to-code translation.
-  Use when a user provides a Figma URL (figma.com/file/*, figma.com/design/*)
-  or asks to implement a UI from Figma. Triggers: Figma link in message,
-  "implement this design", "code this from Figma", "convert Figma to code".
+  Read Figma designs via REST API for code generation.
+  Fetch design data, components, images, and metadata from Figma URLs.
+  Supports local cache for offline work. Read-only access.
+  Triggers: Figma URL, "implement design", "read Figma file".
 executor:
   type: script
   command: python
@@ -13,7 +13,9 @@ executor:
 
 # Figma Skill
 
-Fetch structured design data from Figma files and frames via REST API, then use it to generate accurate code.
+Read Figma designs via REST API for code generation:
+- **REST API**: Read existing designs (no Figma Desktop required)
+- Supports local cache for offline work and rate limit avoidance
 
 ## Setup
 
@@ -26,6 +28,8 @@ Fetch structured design data from Figma files and frames via REST API, then use 
 2. Or set env var: `FIGMA_API_KEY=figd_...`
 
 ## Tools
+
+### REST API Tools (Read-Only, No Desktop Required)
 
 | Tool | Description |
 |------|-------------|

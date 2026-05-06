@@ -1,3 +1,17 @@
 {
-  "api_key": "figd_YOUR_FIGMA_API_KEY_HERE"
+  "profiles": {
+    "personal": {
+      "api_key": "figd_YOUR_PERSONAL_API_KEY",
+      "description": "Personal account - paid plan"
+    },
+    "work": {
+      "api_key": "figd_YOUR_WORK_API_KEY",
+      "description": "Work account - access to company workspaces"
+    }
+  }
 }
+
+# Alternative: Single API key (if you only have one account)
+# {
+#   "api_key": "figd_YOUR_API_KEY"
+# }

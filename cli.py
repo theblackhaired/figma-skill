@@ -28,11 +28,25 @@ def load_config():
 
 
 _config = load_config()
-FIGMA_API_KEY = (
-    _config.get("api_key")
-    or os.environ.get("FIGMA_API_KEY")
-    or ""
-)
+
+# Support multiple API keys with fallback
+# Priority: config profiles (in order) -> single api_key -> env var
+FIGMA_API_KEYS = []
+if "profiles" in _config:
+    # Multi-profile config - use order from config.json
+    for profile_name, profile_data in _config["profiles"].items():
+        key = profile_data.get("api_key")
+        if key:
+            FIGMA_API_KEYS.append(("profile:" + profile_name, key))
+elif "api_key" in _config:
+    # Single key in config
+    FIGMA_API_KEYS.append(("config", _config["api_key"]))
+
+# Environment variable as fallback
+env_key = os.environ.get("FIGMA_API_KEY")
+if env_key:
+    FIGMA_API_KEYS.append(("env", env_key))
+
 FIGMA_API_BASE = "https://api.figma.com/v1"
 
 # --- Tool catalog ---
@@ -148,25 +162,46 @@ TOOL_CATALOG = {
             "required": ["file_path"],
         },
     },
+    # --- MCP Server tools (requires Figma Desktop) ---
 }
 
 # --- API helpers ---
 
 
 def _api_get(endpoint: str) -> dict:
-    if not FIGMA_API_KEY:
+    """Make Figma REST API request with automatic fallback between API keys."""
+    if not FIGMA_API_KEYS:
         raise RuntimeError(
             "No Figma API key configured. "
-            "Set 'api_key' in config.json or FIGMA_API_KEY environment variable."
+            "Add 'api_key' or 'profiles' to config.json, or set FIGMA_API_KEY env var."
         )
+
     url = f"{FIGMA_API_BASE}/{endpoint}"
-    req = urllib.request.Request(url, headers={"X-Figma-Token": FIGMA_API_KEY})
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        body = e.read().decode() if e.fp else ""
-        raise RuntimeError(f"Figma API error {e.code}: {body}")
+    last_error = None
+
+    for source, api_key in FIGMA_API_KEYS:
+        req = urllib.request.Request(url, headers={"X-Figma-Token": api_key})
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            # 403 Forbidden or 404 Not Found - try next key
+            if e.code in (403, 404):
+                last_error = e
+                continue
+            # Other errors - fail immediately
+            body = e.read().decode() if e.fp else ""
+            raise RuntimeError(f"Figma API error {e.code}: {body}")
+
+    # All keys failed with 403/404
+    if last_error:
+        body = last_error.read().decode() if last_error.fp else ""
+        raise RuntimeError(
+            f"Access denied with all API keys. Last error {last_error.code}: {body}"
+        )
+    raise RuntimeError("Failed to fetch from Figma API")
+
+
 
 
 def _parse_figma_url(url: str) -> tuple:
@@ -459,6 +494,8 @@ def _tool_figma_tree(args: dict) -> dict:
     root = data.get("node") or data
     tree_text = _generate_tree(root, max_depth=max_depth)
     return {"tree": tree_text, "file": file_path}
+
+
 
 
 # --- CLI dispatch ---
